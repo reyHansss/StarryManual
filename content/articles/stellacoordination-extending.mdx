@@ -1,0 +1,170 @@
+---
+title: StellaCoordination · 扩展新模式
+description: 写一个新的协调玩法需要扩展哪些部分：各类扩展点与共同约定，实例业务对象的生命周期与访问方式，以功夫圈为例看一套业务怎样实现，以及模式模板和编辑器业务页签。
+section: [扩展]
+order: 78
+terms:
+  - term: 实例业务
+    aliases: [UStellaCoordinationBusiness, Business, 协调实例业务]
+    brief: 归单个协调实例所有的业务对象，持有这个玩法的运行状态与规则，例如功夫圈的站位与招式冷却。由宿主在服务器或单机世界按模式的业务设置为每个实例创建。
+  - term: 业务设置
+    aliases: [UStellaCoordinationBusinessSettings, Business Settings, 协调实例业务设置]
+    brief: 模式引用的只读业务配置数据资产，决定实例创建哪一种业务对象，例如功夫圈的 DA_KungFuCircle。
+  - term: 模式模板
+    aliases: [Coordination Mode Template, 协调模式模板, ACMT_]
+    brief: 把一个文件夹里的整套协调资产登记为模板的资产。内容浏览器的“从模板新建”复制整套资产，改好彼此的引用并打开新模式的编辑器。
+---
+
+插件只负责“谁参加、要哪些职责、谁来担任、名额够不够、执行到哪一步”。一个具体的协调玩法，例如围攻、警察响应，还需要自己的规则与状态。这些都通过插件的公开扩展点接入，不修改插件本身。Starry 的功夫圈样例就是这样写成的。
+
+## 扩展点一览
+
+| 想做的事                   | 派生或实现                                                                                                                                 | 配置在哪里                                 | 蓝图可派生 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ | ---------- |
+| 玩法自己的规则与运行状态   | `UStellaCoordinationBusinessSettings` ＋ `UStellaCoordinationBusiness`                                                                     | 模式的“业务设置”                           | 否         |
+| 新的分配行为               | `UStellaCoordinationRule`：`PreSolve`、`Filter`、`OnCommitted`、`OnAssignmentEnded` 等钩子                                                 | 职责的“规则”，或职责任务的“追加规则”       | 否         |
+| 判断谁有资格               | `UStellaCoordinationCondition::Test`                                                                                                       | 职责的“资格条件”                           | 是         |
+| 衡量谁更合适               | `UStellaCoordinationCostInput::Measure`（C++ 可覆写 `GetUnit`）                                                                            | 职责的“代价输入”                           | 是         |
+| 成员参与期间的附加处理     | `UStellaCoordinationMemberExtension`：`OnMemberJoined`／`OnMemberLeft`                                                                     | 模式的“成员附加”                           | 是         |
+| 实例何时结束               | `UStellaCoordinationEndCondition::ShouldEnd`                                                                                               | 模式的“结束条件”                           | 否         |
+| 实例的键从哪来             | `UStellaCoordinationKeySource::ResolveKey`                                                                                                 | 参与者组件的“键来源”                       | 否         |
+| 把安排交给另一种个体决策   | `UStellaCoordinationExecution`：`CanServe`、`Deliver`、`Retract`、`RequestStop`；需要按职责区分时配一个 `UStellaCoordinationExecutionHint` | 项目设置的“执行接入顺序”，或参与者的“执行” | 否         |
+| 判断谁不可用               | `UStellaCoordinationParticipantFilter::IsAvailable`                                                                                        | 项目设置的“参与者过滤器”                   | 否         |
+| 给出小队等组织             | `UStellaCoordinationGroupSource::GetGroup`                                                                                                 | 项目设置的“组织来源”                       | 否         |
+| 不用群体树决定需求         | `UStellaCoordinationDecision`：`Start`、`Update`（用实例的 `SetDemands` 整体提交需求）、`Stop`                                             | 模式的“决策”                               | 否         |
+| 群体树读取业务状态         | 群体树的评估器或任务，经 Owner 取得实例与业务对象                                                                                          | 群体树                                     | —          |
+| 在模式编辑器中显示业务信息 | 注册业务页签                                                                                                                               | 编辑器模块                                 | 否         |
+| 把整套资产交给别人复用     | 模式模板                                                                                                                                   | 内容浏览器                                 | —          |
+
+<Note title="扩展对象不保存运行状态">
+
+规则、条件、代价输入、成员附加、执行接入、决策后端、键来源、过滤与组织来源，都是被所有实例共享的配置对象；项目设置中登记的过滤、组织来源与执行接入还直接使用类默认对象。需要状态时，覆写 `GetStateType` 声明一个结构体，由宿主按实例、按“实例＋职责”或按安排各保存一份。规则的钩子在宿主更新过程中调用，不要在里面调用宿主的写接口；条件与代价输入只做只读判断。有状态的玩法逻辑放进实例业务。
+
+</Note>
+
+## 实例业务对象
+
+一个玩法的运行状态（谁站哪个槽位、哪个招式在冷却）放在实例业务对象里。写法分两部分：
+
+1. **业务设置**：派生 `UStellaCoordinationBusinessSettings`（一种数据资产），放玩法的只读配置，并实现 `GetBusinessClass` 返回对应的业务类。设置不完整、无法运行时返回空，这个实例就不创建业务对象，群体决策和安排照常运行。
+2. **业务类**：派生 `UStellaCoordinationBusiness`，覆写需要的回调。
+
+```cpp
+// 功夫圈设置：两个池与两个职责填写齐全时才创建功夫圈业务
+TSubclassOf<UStellaCoordinationBusiness> UStarrySampleKungFuCircleSettings::GetBusinessClass() const
+{
+	return IsComplete() ? UStarrySampleKungFuCircleBusiness::StaticClass() : nullptr;
+}
+```
+
+在模式的“业务设置”中引用这份数据资产。宿主在服务器或单机世界为每个实例创建一个业务对象，对象归实例所有；用同一份设置创建的不同实例，各有一份运行状态。
+
+| 回调                              | 何时调用                                                                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `OnInstanceStarted`               | 实例已登记，首名成员尚未加入，决策尚未启动                                                                                                |
+| `OnHostFrameCompleted(Host, Now)` | 宿主每帧完成配额准入、投递和超时检查之后（第 7 步），频率与模式的更新间隔无关                                                             |
+| `OnMemberLeft(Host, Participant)` | 成员离开活跃实例之后；登记对象已失效时，参与者身份仍能标识原成员，适合即时清理它的业务资源                                                |
+| `OnInstanceEnded(Host)`           | 实例结束或世界关闭时调用一次：归还业务对象自己持有的许可，丢弃运行状态                                                                    |
+| `DrawDebug(Context)`              | 非 Shipping 构建中，框架画完本实例的场景标记后调用，用同一支画笔补充业务绘制，见[调试与排查](/read/stellacoordination-debugging#场景绘制) |
+
+安排代持的许可由宿主随安排结算，业务只负责自己直接申请的许可。实例进入结束流程后，`GetInstance` 与各种业务查找都返回空。
+
+**在哪里取得业务对象**：
+
+- **群体树的评估器与任务**：`Context.GetOwner()` 是协调实例，调用 `GetBusiness<T>()`。
+
+```cpp
+// 功夫圈目标状态评估器
+const UStellaCoordinationInstance* Instance = Cast<UStellaCoordinationInstance>(Context.GetOwner());
+const auto* Business = Instance ? Instance->GetBusiness<UStarrySampleKungFuCircleBusiness>() : nullptr;
+```
+
+- **成员的 StateTree 与 StellaUtilityAI**：经所在世界的协调宿主调用 `FindMemberBusiness<T>(Actor)`，登记对象、Pawn 和控制器都可以。
+
+```cpp
+// 功夫圈行为：按 Pawn 找它所在实例的功夫圈业务
+UStarrySampleKungFuCircleBusiness* Business = Host ? Host->FindMemberBusiness<UStarrySampleKungFuCircleBusiness>(Pawn) : nullptr;
+```
+
+- **蓝图**：在协调宿主上调用 **Find Member Business**，选择 **Business Class** 后，结果引脚直接是这个类型。成员未入组或类型不符时返回空。
+
+**向调试面板说明原因**：业务挡住某名成员时（例如招式都在冷却中），调用宿主的 `ReportBlock(Participant, Source, Report)` 上报，面板资格矩阵的“业务原因”列会显示它，见[调试与排查](/read/stellacoordination-debugging#业务原因)。
+
+**和配额打交道**：业务可以直接向配额服务申请许可，在 `OnInstanceEnded` 中归还。共享池的容量倍率要由稳定的提供者设置，不要让每个实例的业务对象各设一份，原因见[配额](/read/stellacoordination-quotas#容量覆盖)。
+
+## 功夫圈怎样实现
+
+功夫圈是一个完整的业务样例：插件之外的全部代码在 `Source/StarrySample/Coordination`，资产在 `Content/Samples/Coordination/KungFuCircle`。
+
+| 组成                                           | 内容                                                                                                                                        |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 模式 `ACM_KungFu`                              | 决策为群体树 `ACGT_KungFu`；成员附加 `Add Behavior Modifiers` 引用 `AIBM_KungFuMember`；业务设置 `DA_KungFuCircle`                          |
+| 群体树 `ACGT_KungFu`                           | “交战”声明等待职责，“交战 › 围攻”声明近身职责；评估器 `KungFu Target State`（功夫圈目标状态）输出目标是否倒地，供“围攻”与“目标倒地”互相转换 |
+| 职责 `ACR_KungFu_Engage`、`ACR_KungFu_Wait`    | 近身与等待。近身按成员数值 `Coordination.Attribute.GridWeight` 代持空间池，并挂“为排头预留”规则                                             |
+| 配额池 `ACQ_KungFu_Space`、`ACQ_KungFu_Attack` | 空间池（演示默认容量 12）与攻击池（演示默认容量 10），作用域都是被围攻的目标                                                                |
+| 业务设置 `DA_KungFuCircle`                     | `UStarrySampleKungFuCircleSettings`，见下表                                                                                                 |
+| 业务 `UStarrySampleKungFuCircleBusiness`       | 每帧分配站位，管理招式、冷却与攻击许可                                                                                                      |
+| 行为 `KungFu Engage`、`KungFu Wait`            | 功夫圈近身、功夫圈等待，接取各自职责的命令，由 `AIBM_KungFuMember` 在参与期间挂上                                                           |
+| 键来源 `Nearest Player`                        | 最近的玩家，见[成员接入](/read/stellacoordination-members#用参与者组件接入)                                                                 |
+
+**功夫圈设置**（`DA_KungFuCircle` 的字段，默认值为代码默认）：
+
+| 字段                                       | 默认          | 含义                                                                                                     |
+| ------------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------- |
+| 槽位数                                     | 8             | 以目标为中心按世界朝向均分的槽位，0 号槽在目标的 +X 方向，不随目标转身                                   |
+| 攻击半径下限／上限                         | 150／220 厘米 | 参考攻击圈的内外沿                                                                                       |
+| 接近半径                                   | 350 厘米      | 持近身资格的成员站在攻击圈外沿与这一圈之间                                                               |
+| 等待半径                                   | 520 厘米      | 没有近身资格的成员沿这一圈分段走停                                                                       |
+| 绕行弧长下限／上限                         | 150／300 厘米 | 外圈每段随机弧长                                                                                         |
+| 绕行停顿下限／上限                         | 0.5／1.5 秒   | 两段之间的随机停顿                                                                                       |
+| 绕行折返概率                               | 0.25          | 停顿结束后换向的概率；当前方向没有空间时优先选能走的方向                                                 |
+| 挑衅能力／挑衅概率                         | 无／0.2       | 外圈停稳后抽签一次，成功起播后保持站位直到能力结束；未设置能力时只作普通停顿                             |
+| 交还点                                     | 招式结束时    | 近身安排以成功结束、交还空间许可的时刻；“开始出招时”提前交还空间，攻击许可仍到招式结束才归还             |
+| 进圈超时                                   | 3 秒          | 获准出招后走进攻击圈的时限；超时放弃并归还攻击许可                                                       |
+| 倒地标签                                   | 空            | 目标带有其中任一标签时视为倒地                                                                           |
+| 招式表                                     | 空            | 按生物类型匹配的一张张表；每个招式有名称、权重（占用攻击池的数量）、个体／种类／全局冷却秒数和攻击能力类 |
+| 难度表                                     | 空            | 每档难度给空间池和攻击池各设一个倍率                                                                     |
+| 空间容量池、攻击容量池、近身职责、等待职责 | 空            | 四项都填写，才为实例创建功夫圈业务                                                                       |
+
+**业务每帧做什么**（`OnHostFrameCompleted`）：
+
+- **分配站位**：正在出招的怪保留槽位；持空间许可的怪取最近的空槽，在槽上候招；新的等待者就近进入外圈，优先取自己一侧可达、有余量的方向。外圈的怪按实际胶囊间距预留相邻区间，一段一段走停，空间不足时停步。`GetSlot(Member)` 给出本次站位，或当前绕行段的固定终点。
+- **选招与出招**：`StartMove` 按招式表的顺序，选第一个三级冷却都已结束、攻击池放得下的招式，以招式权重申请攻击许可，获准时记录冷却。起手位置按所选招式动画中接触窗口末的根位移和体型计算。怪走到起手点、停稳并转向后，`PlayMove` 激活能力，真正起播后才算出招。
+- **交还与收回**：交还点为“招式结束时”时，近身安排从获准出招起锁定，招式结束时以成功结束；为“开始出招时”时只提前释放空间。攻击许可都由业务持有到这次能力结束，取消、进圈超时和离开实例时也会收回。
+- **场景绘制**：在调试面板开启场景绘制时，补画攻击圈外沿（橙）、接近圈（黄）、等待圈（灰），以及每只获准出招的怪的起手点（小橙方块）和以目标为圆心、朝向它的短弧。
+
+**难度**：在权威端调用功夫圈设置的 `SetDifficulty(WorldContextObject, Difficulty)`（蓝图可调用），按难度表给当前世界的两个池设倍率。演示资产中 Easy 两池均为 0.75，Normal 为 1，Hard 为 1.5。
+
+**成员行为**：`KungFu Engage` 接取近身命令，走到槽位；轮到出招时获准、走到起手点、停稳转向后激活能力，起播成功才报告开始，限时内进不了圈就以失败结束；在交还点以成功结束，被打断或撤回时提前结束招式。`KungFu Wait` 接取等待命令，在外圈走停。两个行为在等待圈附近让 AI 控制器的焦点对准目标，行为结束时释放自己设置的焦点。
+
+**为排头预留**（`Reserve For Head`）：职责代持配额、成员成本不同时，防止成本大的成员一直被成本小的插队。排头是候选者中等得最久的可用成员；它放不进当前余量时，其他非现任候选者不接手空出的配额，直到排头放得下。成本超过池生效容量、永远放不下的成员不当排头。这条规则写成通用的，不依赖功夫圈的类型。
+
+**自动化测试**：`Starry.AI.Coordination.KungFuCircle.*` 在临时世界中用内存资产验证进场、出招、轮换、抢占与锁定、冷却、共享池、难度与运行中调参、退出，并用真实 StellaUtilityAI 成员验证近身与等待行为、进圈超时、外圈走停与 `Nearest Player` 键来源。
+
+## 模式模板
+
+把一套模式交给别人复用时，创建 **Coordination Mode Template**（协调模式模板）资产，填写：
+
+| 字段                          | 含义                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 模板名称（Template Name）     | 菜单中显示的名称                                                                                         |
+| 说明（Description）           | 模板的说明                                                                                               |
+| 模板文件夹（Template Folder） | 模板源所在的文件夹，例如 `/Game/Samples/Coordination/KungFuCircle/Template/KungFu`；其中至少要有一个模式 |
+
+之后在内容浏览器空白处或文件夹上右键，**Stella 协调 → 从模板新建 → 模板名**，在当前文件夹生成整套副本：
+
+- **以模板文件夹命名的子文件夹**：重名时追加 `_1` 等数字后缀；保留原资产名与子文件夹结构。
+- **套内引用改指向新副本**：模板文件夹外的引用保持不变，例如功夫圈模式引用的 `AIBM_KungFuMember`。
+- **编译复制出的群体树**，随后打开新模式的协调模式编辑器。不弹窗，也不自动保存。
+
+没有模板或当前位置不可写时，菜单中不显示这个入口。功夫圈的模板是样例根目录下的 `ACMT_KungFuCircle`，菜单名为“功夫圈围攻”。
+
+## 业务页签
+
+业务模块可以在协调模式编辑器的中栏加入自己的页签。编辑器模块 `FStellaCoordinationEditorModule` 提供：
+
+- `RegisterModeEditorTab(Tab)`／`UnregisterModeEditorTab(Id)`：注册与注销页签，影响之后打开的编辑器；同一 `Id` 重复注册时替换。业务模块关闭时成对注销。
+- `FStellaCoordinationModeEditorTab`：`Id` 标识页签，`Label` 是显示名，`IsVisibleFor` 决定对哪些模式显示，`MakeContent` 创建页签内容。
+- `FindModeEditor(Mode)`：查找正在编辑某个模式的编辑器，返回的 `IStellaCoordinationModeEditor` 可以 `GetMode` 读取模式、`ShowDetails` 在右栏显示某个对象、`ShowTab` 按 `Id` 切换页签。
+
+代码位置：扩展点基类在插件 `Source/StellaCoordination/Public`（`StellaCoordinationBusiness.h`、`StellaCoordinationRules.h`、`StellaCoordinationExecution.h`、`StellaCoordinationDecision.h`、`StellaCoordinationMode.h`、`StellaCoordinationParticipant.h`），键来源在 `Source/StellaCoordinationComponents`，模板与页签接口在 `Source/StellaCoordinationEditor/Public`；功夫圈在项目 `Source/StarrySample/Coordination`。

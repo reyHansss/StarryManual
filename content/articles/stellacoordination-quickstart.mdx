@@ -1,95 +1,98 @@
 ---
 title: StellaCoordination · 快速上手
-description: 从零配置一套最小的群体协调：群体树声明一个职责，两名 AI 加入同一实例。先在调试面板里确认配对与投递，再让成员用 StateTree 采用安排。
+description: 从功夫圈样例开始：运行演示，在调试面板里看懂近身轮换与配额，改几项设置观察变化，再用模板复制一套模式并让怪物加入。
 order: 71
 ---
 
-这一篇搭一套最小配置：群体树只声明一个职责“出手”，容量为 1；两名 AI 加入同一个实例，宿主挑出离目标更近的一名担任。先不接执行侧，在调试面板里确认配对和投递已经接通；再给成员加一棵 StateTree，让它真正采用安排。
+功夫圈是 Starry 中现成的一套群体协调：六只士兵和两只巨魔围攻玩家，体型放得下的怪进圈近身，其余怪在外圈分段走停等待；进圈的怪按攻击容量和招式冷却轮流出招。这一篇先运行它、在面板里看懂它，再用模板复制一套自己的模式，让怪物加入。
 
-下面的 `ACR_ExampleAttack` 等名称都是示例，需要你自己创建，项目里没有这些资产。
+## 第一步：运行演示
 
-## 第一步：职责与群体树
+1. 打开地图 `/Game/Samples/Coordination/KungFuCircle/Demo/L_KungFuCircleDemo`，以一名玩家运行 PIE。
+2. 用 WASD 调整朝向和距离；靠近正面的士兵或巨魔，按鼠标左键打横钩。
+3. 停手观察。应该能看到：
+   - 怪物朝玩家围拢，拿到近身名额的怪站到攻击圈外沿与接近圈之间的槽位上，轮到出招时走进攻击圈、停稳、转向后出招，出完回到槽位；
+   - 没有近身名额的怪在外圈一段一段地走、停，偶尔停步挑衅；
+   - 近身的怪出完招后交出名额，等得久的怪优先接上；巨魔体型大，空出的空间够它站下时才进圈，期间士兵不会一直插到它前面。
 
-1. 在内容浏览器右键 → **AI → StellaCoordination → Coordination Role (ACR)**，命名为 `ACR_ExampleAttack`。打开后把 `Execution` 设为 `Member Queries Assignment`：安排投递后对成员可见，由成员自己的 StateTree 读取。`OfferTimeout` 保持默认的 5 秒。
-2. 右键 → **Coordination Group Tree (ACGT)**，命名为 `ACGT_Example`。它是标准的 StateTree 资产，Schema 已经是 Stella Coordination。
-3. 打开群体树，在根状态上添加任务 **Coordination Role**，设置 `Role = ACR_ExampleAttack`、`Capacity = 1`。树视图中，这个任务显示为 `Role ACR_ExampleAttack x1`。
-4. 编译并保存。如果职责没有设置投递方式，编译会直接报错。
+怪物有一定概率格挡玩家的横钩；连续受击或正在出招时不会主动格挡。生命值归零的怪进入死亡流程，它的近身名额随之归还。
 
-## 第二步：模式
+<Note title="当前可见的问题">
 
-右键 → **Coordination Mode (ACM)**，命名为 `ACM_Example`，把 `GroupTree` 设为 `ACGT_Example`。这个字段只列出 Stella Coordination Schema 的树。其余字段保持默认：`UpdateInterval = 0.25` 秒，`AssignmentKeepBonus = 500`。
-
-## 第三步：让两名 AI 加入
-
-协调宿主是世界子系统 `UStellaCoordinationSubsystem`。加入分两步：先用 `Register Participant` 登记参与者，再用 `Request Join` 加入以模式和键对象标识的实例。
-
-1. 在关卡里放一个 Actor 作为键对象，例如一个空 Actor（示例）。它标识这次协调，也是职责的默认目标：职责任务没有指定 `Target`、实例也没有共享目标时，目标就是键对象。
-2. 在关卡里放两名 AI（示例，任何 Pawn 都可以），彼此离键对象远近不同。
-3. 在关卡蓝图的 BeginPlay 中获取 `StellaCoordinationSubsystem`，对两名 AI 分别调用：
-   - `Register Participant`：`Agent` 为这名 AI，`Commandable` 保持勾选；
-   - `Request Join`：`Participant` 接上一步的返回值，`Mode = ACM_Example`，`Key` 为第 1 步的 Actor。
-
-这些节点只在权威端执行，下面在单机或服务器模式下运行。
-
-## 第四步：在面板里确认配对与投递
-
-1. 运行 PIE，按 **F1** 切换调试输入，从顶部菜单打开 **AI → Coordination**。
-2. 应该能看到：
-   - **实例列表**有一行，模式为 `ACM_Example`，成员数为 2，群体树激活路径为 `Root`；
-   - **职责需求**中 `ACR_ExampleAttack` 的容量为 1、担任为 1；
-   - **候选评估**中两名成员的数字是到键对象的距离（厘米），离得近的一名带 ★；
-   - **未结束的安排**中这名成员的安排为“已投递”，投递一列显示已经等了多久。
-3. 约 5 秒后，这项安排以“未采用”结束：还没有成员去采用它。**安排时间线**中依次出现提出、投递和结束，结束的详情为“未采用”。
-4. 未采用的成员在同样时长内不再配对这个职责，宿主改为把安排投递给另一名成员；再过 5 秒，又轮回第一名成员。
-
-看到这样的轮换，说明登记、入组、群体树、配对与投递都已接通，只差成员一侧。
-
-## 第五步：让成员采用安排
-
-成员用自己的 StateTree 读取并持有安排。新建一棵 StateTree（示例 `ST_ExampleMember`），Schema 选 StateTree Component，按下面的结构搭建：
-
-<Diagram
-  title="成员树（示例）：细线是父子关系，箭头是转换"
-  source={
-    'flowchart TD\n  Root(Root) --- Hold(Hold：持有安排)\n  Root --- Idle(Idle：待命)\n  Idle -->|On Tick，有安排时| Hold\n  Hold -->|On State Completed| Root'
-  }
-/>
-
-1. **Hold**：进入条件 `Coordination Has Assignment`；任务 `Coordination Hold Assignment`，勾选 `bReportStarted`，进入时同时报告采用与开始；转换 On State Completed → Root。
-2. **Idle**：任务 `Delay Task` 并勾选 Run Forever，让状态保持运行；转换 On Tick → Hold，条件 `Coordination Has Assignment`。
-3. 给两名 AI 各加一个 StateTree 组件，使用 `ST_ExampleMember`。成员侧节点按 Schema 的 `Actor` 上下文找到参与者，所以这棵树要运行在登记的 Actor 上，或者它的控制器、Pawn 上。
-
-再次运行，面板中的变化：
-
-- 担任者的安排很快从“已投递”变为“已开始”，并保持下去；时间线依次出现提出、投递、采用和开始。
-- 场景中，担任者到目标之间画出一条连线，标签为“ACR_ExampleAttack · 已开始”。
-- 另一名成员不再轮换上来：名额已满，担任者还享有保持优势。
-
-**试试补位**：按 F8 脱离控制，在大纲视图中删除担任者。它的安排以“失效”结束，另一名成员在下一次实例更新时接任，很快进入“已开始”。
-
-<Note title="Idle 状态要保持运行">
-
-没有任务的叶状态会立即完成，所以 Idle 要挂一个持续运行的任务，例如勾选 Run Forever 的 Delay Task。成员必须在职责的 `OfferTimeout` 内进入 Hold，否则安排记为未采用。
+玩家持续移动时，外圈的怪会改派目的地，急停和反向时仍能看到步态切换与挑衅短暂中断；远处偶尔能看到蒙太奇播放位置回退；玩家静止时怪物也可能空挥。
 
 </Note>
 
-第五步按插件源码和自动化测试整理：测试用 C++ 搭出相近的成员树（持有状态以 `Coordination Has Assignment` 为进入条件，完成后转回根状态），验证了采用、开始与结束。Idle 的 On Tick 转换，以及在编辑器中逐步搭建这棵树的流程，没有经过运行验证。
+## 第二步：在面板里看懂协调
+
+运行中按 **F1** 切换调试输入，从顶部菜单打开 **AI → Coordination**。
+
+1. **实例表**有一行：模式为 `ACM_KungFu`，键对象是玩家的 Pawn，成员数为 8，群体树激活路径中包含“交战 › 围攻”。
+2. 选中这一行，**职责需求**中列出近身（`ACR_KungFu_Engage`）与等待（`ACR_KungFu_Wait`）两项，以及各自的优先级、担任人数、代持配额和分配规则。
+3. **资格矩阵**每名怪一行、每项需求一列：格子里的数字是代价，越小越优先；★ 是本次选中，“现任”是上一次就在担任的成员。没选中的格子写明原因，例如“配额放不下：剩 4，需 8”。
+4. **配额池**里能看到两个池：空间池按体型计数，士兵占 4、巨魔占 8；攻击池在怪出招期间按招式计数。每个池按持有者分段显示占用，排队的怪列出已等待的时长和阻挡原因。
+5. 勾选 **场景绘制**，视口中会画出：玩家脚下的青色圈与实例标签；每只怪到玩家的连线，颜色表示安排的状态（黄＝已提出或已投递，绿＝已接受或已开始，橙＝锁定，红＝停止中）；没有安排的怪画灰圈；功夫圈自己画出攻击圈外沿（橙）、接近圈（黄）、等待圈（灰），以及每只获准出招的怪的起手点（小橙方块和短弧）。
+
+面板每一部分的读法见[调试与排查](/read/stellacoordination-debugging)。
+
+## 第三步：改几项设置看变化
+
+功夫圈的配置集中在四类资产上。下面的修改在停止运行后进行，改完重新运行即可看到效果；看完记得改回，或在下一步复制出的副本上改。
+
+| 想看什么         | 修改                                                                           | 预期变化                                                                         |
+| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| 同时近身的怪更少 | 空间池 `ACQ_KungFu_Space` 的默认容量从 12 改为 8                               | 同时只容得下一只巨魔，或两只士兵                                                 |
+| 出招轮换更快     | 业务设置 `DA_KungFuCircle` 的“交还点”从“招式结束时”改为“开始出招时”            | 怪一开始出招就交出近身名额，下一只怪更早进圈                                     |
+| 圈更大、站位更散 | `DA_KungFuCircle` 的“攻击半径上限”“接近半径”“等待半径”同比例放大，保持依次增大 | 场景绘制中的三道圈随之变大，候招与等待的怪站得更远；出招的起手点仍由招式动画决定 |
+| 外圈走得更勤     | `DA_KungFuCircle` 的“绕行弧长下限／上限”与“绕行停顿下限／上限”调小             | 外圈的怪每段走得更短、停得更短                                                   |
+
+各字段的含义见[扩展新模式](/read/stellacoordination-extending#功夫圈怎样实现)。也可以双击 `ACM_KungFu` 打开[协调模式编辑器](/read/stellacoordination-editor)，在一个窗口里查看模式、群体树、职责、配额池和参与者之间的关系。
+
+## 第四步：从模板复制一套模式
+
+演示用的资产由模板复制而来。自己的玩法从模板复制一套，再按需修改：
+
+1. 在内容浏览器中，到要放资产的目录，在空白处右键，选择 **Stella 协调 → 从模板新建 → 功夫圈围攻**（英文界面为 Stella Coordination → New from Template）。
+2. 当前目录下生成 `KungFu` 子文件夹（重名时追加 `_1` 等后缀），包含 `ACM_KungFu`、`ACGT_KungFu`、`ACR_KungFu_Engage`、`ACR_KungFu_Wait`、`ACQ_KungFu_Space`、`ACQ_KungFu_Attack` 和 `DA_KungFuCircle`。套内的引用已改指向新副本，群体树已编译。
+3. 菜单随后打开新模式的协调模式编辑器。确认中栏 **校验** 页签为 0 错误，然后点工具栏的 **保存**：生成过程不弹窗，也不自动保存。
+
+新副本有自己的两个配额池，和演示的池分开计数。模式的成员附加仍引用样例根目录的 `AIBM_KungFuMember`，这份共用资产不在模板文件夹里，不会被复制。
+
+## 第五步：让怪物加入新模式
+
+下面按演示怪的配置说明，演示怪是 `BP_KungFuSoldier` 与 `BP_KungFuTroll`，都继承样例怪 `BP_StarrySampleMonster`。
+
+1. **参与者组件**：在怪物蓝图上添加 **Coordination Participant**（协调参与者组件），在细节面板中：
+   - 勾选“可指挥”；
+   - 在“成员数值”中添加 `Coordination.Attribute.GridWeight`，演示中士兵填 4、巨魔填 8，空间池按它计数；
+   - “模式”选第四步生成的 `ACM_KungFu`；
+   - “键来源”选“最近的玩家”（`Nearest Player`），沿用最大距离 6000 厘米和换目标余量 300 厘米。
+2. **生物类型与招式**：`DA_KungFuCircle` 的招式表按生物类型标签匹配，演示中士兵为 `Ecology.Species.Soldier`，巨魔为 `Ecology.Species.Troll`，由各自能力集的 Initial Gameplay Tags 授予。招式表里的攻击能力也要由怪物的能力集授予。
+3. **个体 AI**：怪物用 StellaUtilityAI 接收安排，它的 Objective Setup（演示为 `AIOCS_KungFu`）的生成器列表要包含 **Commands Generator**。近身和等待两个行为不用加进怪物自己的配置：模式的成员附加 `Add Behavior Modifiers` 引用 `AIBM_KungFuMember`，在怪参与协调期间挂上 `KungFu Engage` 与 `KungFu Wait`，离开时撤下。
+4. 把怪放进有导航网格的关卡并运行。面板的实例表中出现新模式的实例，怪物开始围攻离它最近的玩家。
+
+<Note title="参与者设置写在蓝图上">
+
+参与者组件只在权威端登记、入组，每 0.2 秒按键来源检查一次：键变了就换实例，没有键就离开。参与者设置统一在怪物蓝图上修改；如果关卡中的个别实例改过这些值，可以在协调模式编辑器中选中模式或对应参与者，在中栏 **相关** 查看与蓝图不同的实例，点 **清除实例上的改动** 恢复蓝图默认值。
+
+</Note>
 
 ## 没有按预期运行时
 
-| 现象                             | 先检查                                                                                                  |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| 面板中没有实例                   | 是否在单机或服务器世界运行；`Request Join` 是否返回有效身份：参与者已登记、模式设置了群体树、键对象有效 |
-| 有实例，但没有职责需求           | 群体树是否编译并保存；`Coordination Role` 是否在当前激活的状态上（看实例列表的激活路径）                |
-| 有需求，但没有安排               | 候选评估中成员是否标注为不可指挥，或带有不可担任的原因                                                  |
-| 安排停在“已投递”，随后变为未采用 | 职责的投递方式是否为 `Member Queries Assignment`；成员树是否运行在登记的 Actor 或它的控制器、Pawn 上    |
+| 现象                             | 先检查                                                                                                               |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 面板中没有实例                   | 是否在服务器或单机世界查看（面板的“世界”下拉框）；怪物蓝图的参与者组件是否填了模式与键来源；键来源此刻是否给得出键   |
+| 有实例，但怪不动                 | 资格矩阵中是否有人被选中（★）；安排是否停在“已投递”：怪物的 Objective Setup 是否包含 Commands Generator              |
+| 只有部分怪进圈                   | 正常现象：空间池按体型计数，放不下的怪在外圈等待；看配额池里的排队者和阻挡原因                                       |
+| 怪进圈后迟迟不出招               | 怪的生物类型标签是否匹配招式表；招式是否都在冷却中，或攻击池放不下；时间线中的“业务原因”                             |
+| 新模式的实例与演示实例互相不影响 | 正常现象：模板副本使用自己的池。要共用同一目标的上限，见[配额](/read/stellacoordination-quotas#多个模式共用一个上限) |
 
 更完整的排查路线见[调试与排查](/read/stellacoordination-debugging)。
 
 ## 接下来
 
-- 给职责加优先级、成员条件和代价项，或冻结、耗尽职责：[配对与分配设置](/read/stellacoordination-pairing)。
-- 让 StellaUtilityAI 角色通过命令接取安排：[成员接入](/read/stellacoordination-members)。
-- 限制同一目标同时出手的人数：[配额](/read/stellacoordination-quotas)。
+- 在一个窗口里查看和修改整套配置：[协调模式编辑器](/read/stellacoordination-editor)。
+- 理解群体树怎样声明职责、宿主怎样挑人：[群体树](/read/stellacoordination-group-tree)、[职责与配对](/read/stellacoordination-pairing)。
+- 写自己的协调玩法：[扩展新模式](/read/stellacoordination-extending)。
 
-代码位置（插件 `Plugins/AI/StellaCoordination/Source/StellaCoordination`）：`StellaCoordinationSubsystem`（登记、入组与配对）、`StateTree/StellaCoordinationSTTask_Role`（职责任务）、`StateTree/StellaCoordinationSTTask_HoldAssignment` 与 `StateTree/StellaCoordinationSTCondition_HasAssignment`（成员侧节点）。
+代码位置：演示资产在 `Content/Samples/Coordination/KungFuCircle`（`ACMT_KungFuCircle` 是模板，`Template/KungFu` 是模板源，`Demo/KungFu` 是演示副本）；样例代码在 `Source/StarrySample/Coordination`；参与者组件在插件的 `Source/StellaCoordinationComponents`。

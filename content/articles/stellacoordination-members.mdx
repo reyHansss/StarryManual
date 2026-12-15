@@ -1,127 +1,191 @@
 ---
 title: StellaCoordination · 成员接入
-description: 成员怎样加入协调并执行安排：登记与入组，StellaUtilityAI 成员通过命令接取安排，StateTree 成员用成员侧节点读取与持有安排，以及自定义投递方式与成员附加处理。
+description: 成员怎样加入协调并执行安排：参与者组件与键来源，代码登记与入组，成员数值，执行接入的选择，StellaUtilityAI 成员通过命令接取安排，StateTree 成员用成员侧节点读取、持有与锁定安排。
 section: [安排与执行]
-order: 75
+order: 76
 terms:
-  - term: 参与者
-    aliases: [Participant, FStellaCoordinationParticipantHandle]
-    brief: 在协调宿主登记的 Actor，通常是 AI 的 Pawn。登记后得到会话内身份，凭它入组、离开和注销。
-  - term: 成员附加处理
-    aliases: [Member Extension, UStellaCoordinationMemberExtension]
+  - term: 参与者组件
+    aliases: [Coordination Participant, 协调参与者组件, UStellaCoordinationParticipantComponent]
+    brief: 挂在 Actor 上即可完成协调接入的组件：只在权威端登记参与者，按模式与键来源自动入组、换实例和离开，并可以为所属 Actor 设置作为配额作用域时的容量。
+  - term: 键来源
+    aliases: [Key Source, UStellaCoordinationKeySource]
+    brief: 参与者组件上的内联对象，从所属 Actor 给出协调实例的键对象。键变了组件就换实例，给不出键就离开。
+  - term: 成员附加
+    aliases: [Member Extension, 成员附加处理, UStellaCoordinationMemberExtension]
     brief: 模式上的内联对象，在成员加入与离开实例时成对执行，例如参与期间给成员附加行为；需要撤销的内容交给宿主按成员保存。
   - term: 成员侧节点
     aliases: [Coordination|Member]
-    brief: 供成员自己的 StateTree 使用的协调节点，按 Schema 的 Actor 上下文找到参与者，读取、持有安排或申请配额；群体树中不能使用。
+    brief: 供成员自己的 StateTree 使用的协调节点，按 Schema 的 Actor 上下文找到参与者，读取、持有、锁定安排或申请配额；群体树中不能使用。
 ---
 
-## 登记与入组
+## 用参与者组件接入
 
-成员要先在宿主登记为参与者，再提交入组。这些接口都可以在蓝图中调用，只在服务器或单机世界受理：
+最直接的接入方式是给怪物蓝图挂 **Coordination Participant**（协调参与者组件）。它不需要写代码：
 
-| 接口                                            | 作用                                                                           |
-| ----------------------------------------------- | ------------------------------------------------------------------------------ |
-| `RegisterParticipant(Agent, bCommandable)`      | 登记 Actor，返回参与者身份；同一 Actor 重复登记返回原身份                      |
-| `RequestJoin(Participant, Mode, Key, Priority)` | 加入以模式和键对象标识的实例，不存在时创建；返回实例身份，被拒绝时返回无效身份 |
-| `Leave(Participant)`                            | 离开所在实例，参与者仍保持登记                                                 |
-| `UnregisterParticipant(Participant)`            | 注销：离开实例，全部安排以失效结束                                             |
-| `FindParticipant`／`FindInstanceOf`             | 按 Actor 找参与者，按参与者找它所在的实例                                      |
+| 分组   | 字段                           | 含义                                                                                                            |
+| ------ | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| 参与者 | 可指挥（Commandable）          | 能否接收安排；只提供事实的玩家、盟友设为否                                                                      |
+| 参与者 | 计入成员数（Counted）          | 是否作为成员计数、组织事实与配额持有者纳入协调；可指挥的成员总是纳入。两项都为否时不参与配对与计数              |
+| 参与者 | 成员数值（Attributes）         | 以 GameplayTag 命名的数值，例如 `Coordination.Attribute.GridWeight`，见下文                                     |
+| 参与者 | 执行（Execution）              | 指定执行接入；留空时按项目设置的执行接入顺序自动选择                                                            |
+| 加入   | 模式（Mode）                   | 自动加入的协调模式；留空时只登记、不入组                                                                        |
+| 加入   | 键来源（Key Source）           | 给出键对象；留空时不自动入组                                                                                    |
+| 加入   | 入组优先级（Join Priority）    | 已在其他实例时，优先级更高才离开原实例、加入新实例                                                              |
+| 作用域 | 作用域容量（Scope Capacities） | 所属 Actor 被当作配额作用域（例如被围攻的玩家）时自带的容量，见[配额](/read/stellacoordination-quotas#容量覆盖) |
+
+组件的行为：
+
+- **只在权威端工作**：开始游戏时在服务器或单机世界登记参与者，结束时注销并清除自己设置的容量覆盖。客户端上什么也不做。
+- **按键来源入组**：填了模式与键来源时，组件每 0.2 秒按键来源检查一次。键变了就离开本模式的旧实例、加入新键的实例；给不出键就离开。它只离开本模式的实例，不影响成员在其他模式中的成员关系。
+- **不保存成员关系**：每次检查都读宿主的当前状态。
+- **开始游戏后修改**：可指挥与成员数值要经宿主接口修改（`SetCommandable`、`SetAttribute`），直接改组件字段不会生效。
+
+组件可以挂在 Pawn、控制器上，也可以挂在炮台、载具这类非 Pawn Actor 上。
+
+**键来源**：
+
+| 键来源                           | 来自        | 键对象                                                                                                                                           |
+| -------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Self`（自身）                   | 插件        | 所属 Actor 自己，例如挂在首领身上，让随从围绕首领组队                                                                                            |
+| `Level Actor`（关卡 Actor）      | 插件        | 关卡中指定的 Actor（软引用，可以在其他子关卡中，不触发加载），例如守卫同一个据点；未加载或已销毁时没有键                                         |
+| `Current Target`（当前攻击目标） | Starry 项目 | 所属 Actor 的 AI 控制器上 Starry 感知组件选出的当前目标；攻击同一目标的成员进同一实例                                                            |
+| `Nearest Player`（最近的玩家）   | 功夫圈样例  | 离成员最近、活着的玩家 Pawn，不经过感知；“最大距离”（默认 6000 厘米，0 不限）之外没有键，“换目标余量”（默认 300 厘米）避免在两名玩家之间来回切换 |
+
+`Current Target` 依赖个体 AI 推进感知求值：AI 还没选出目标时没有键，成员不入组。需要其他键时派生新的键来源，见[扩展新模式](/read/stellacoordination-extending#扩展点一览)。
+
+<Note title="参与者设置写在蓝图上">
+
+模式、键来源、成员数值这些设置应当写在怪物蓝图的组件默认值上。关卡中的实例改过这些值时，可以在[协调模式编辑器](/read/stellacoordination-editor#选中什么看什么)中找到并一键清除。
+
+</Note>
+
+## 用代码接入
+
+业务也可以直接调用协调宿主 `UStellaCoordinationSubsystem`。这些接口都可以在蓝图中调用，写操作只在服务器或单机世界受理：
+
+| 接口                                                     | 作用                                                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `RegisterParticipant(Agent, Desc)`                       | 登记参与者，返回会话内身份；同一 Actor 重复登记返回原身份，且不改属性                     |
+| `UnregisterParticipant(Participant)`                     | 注销：全部安排以失效立即结束，离开所在实例                                                |
+| `RequestJoin(Participant, Mode, Key, Priority)`          | 加入以模式和键对象标识的实例，不存在时创建                                                |
+| `RequestLeave(Participant)`                              | 离开所在实例，参与者保持登记                                                              |
+| `SetCommandable`／`SetAttribute`                         | 修改可指挥属性、某项成员数值，下一帧刷新视图时生效                                        |
+| `FindParticipant(AnyActor)`                              | 按登记对象、它的 Pawn 或控制器找参与者                                                    |
+| `FindInstanceOf(Participant)`／`FindInstance(Mode, Key)` | 按参与者找它所在的实例；按模式与键对象找实例（C++）                                       |
+| `FindMemberBusiness(Member, BusinessClass)`              | 找成员当前实例的业务对象，见[扩展新模式](/read/stellacoordination-extending#实例业务对象) |
 
 ```cpp
-// 示例：Mode 与 Leader 由业务提供，只在权威端调用
+// 示例：Pawn、Mode、Target 与成员数值标签 GridWeightTag 由业务提供，只在权威端调用
 if (UStellaCoordinationSubsystem* Host = UWorld::GetSubsystem<UStellaCoordinationSubsystem>(GetWorld()))
 {
-	const FStellaCoordinationParticipantHandle Participant = Host->RegisterParticipant(Pawn);
-	Host->RequestJoin(Participant, Mode, Leader);
+	FStellaCoordinationParticipantDesc Desc;
+	Desc.Attributes.Add(GridWeightTag, 4.f);
+	const FStellaCoordinationParticipantHandle Participant = Host->RegisterParticipant(Pawn, Desc);
+	Host->RequestJoin(Participant, Mode, Target);
 }
 ```
 
 **入组的规则**：
 
-- **同模式、同键进入同一实例**：例如以首领为键对象，跟随同一首领的成员在一起。
-- **同一时间只属于一个实例**：参与者已在别的实例中时，新请求的 `Priority` 更高才会离开旧实例、加入新实例，否则请求被拒绝。
-- **会被拒绝的情况**：参与者不可用，或模式没有设置群体树。
-- **不可指挥的成员**：`bCommandable` 为否的成员留在实例中，但不参与配对，例如只想让它的战术或存在影响群体（示例）。
-- **实例的共享目标**：入组后可以调用实例的 `SetTarget` 设置共享目标，例如首领当前攻击的玩家。职责任务没有指定目标时使用它。
+- **同模式、同键进入同一实例**：例如以被围攻的玩家为键，围攻同一名玩家的怪在一起。
+- **同一时间只属于一个实例**：参与者已在别的实例中时，新请求的优先级更高才会离开旧实例、加入新实例，否则请求被忽略。
+- **会被忽略的情况**：参与者既不可指挥也不计入成员数，或者参与者、键对象不可用。
+- **没有返回值**：`RequestJoin` 不返回结果，在宿主更新过程中调用时排进收件箱。需要确认时，下一帧用 `FindInstanceOf` 查询。
+- **共享目标**：入组后可以调用实例的 `SetSharedTarget` 设置共享目标，职责任务没有指定目标时使用它。
 
-**登记哪个 Actor**：通常登记 AI 的 Pawn。成员侧节点、`Utility AI Command` 与战术组件在登记 Pawn 与登记控制器之间都能互相找到对方；但标签资格只读取登记的那个 Actor 的标签，所以用到 `Eligibility` 时应登记 Pawn。
+**登记哪个 Actor**：登记 Pawn、控制器或其他 Actor 都可以。宿主同时按登记对象、解析出的 Pawn 和控制器建立索引，成员侧节点、`Utility AI Command` 与战术组件在两边都能找到参与者。标签资格按 Pawn、控制器、登记对象的顺序读取标签。
+
+## 成员数值
+
+成员数值是参与者描述里一张“GameplayTag → 数值”的表，例如功夫圈用 `Coordination.Attribute.GridWeight` 表示生物权重：士兵 4、巨魔 8。
+
+- **谁读取**：配额成本可以按成员取值（“成员数值”取值方式），代价输入 `Member Attribute` 也能读取。未填写时用读取方给出的缺省值。
+- **运行中修改**：调用宿主的 `SetAttribute`。下一帧刷新视图后，配对和新的配额申请使用新值；已担任职责的成员代持的配额，在下一次实例更新时按新值就地改量，见[配额](/read/stellacoordination-quotas#成员数值与容量变化)。
+- **在编辑器中查看**：协调模式编辑器的“成员数值”页列出使用当前模式的参与者蓝图及填写的值；参与者组件没有填写某个被读取的成员数值时，跨资产校验给出提示。
+
+## 执行接入怎样选
+
+安排要经执行接入交给成员的个体决策。一名成员用哪种接入：
+
+- **参与者描述指定了“执行”**：始终用它。
+- **没有指定**：宿主每帧按项目设置的 **执行接入顺序** 逐个询问，用第一个此刻能服务这名成员的。都不能服务时，成员不接收安排。
+
+因为每帧重新选择，个体 AI 晚于入组才装配完成时也不会错过安排：已投递、还没被接受的安排会改用新的接入重新投递，见[安排的生命周期](/read/stellacoordination-assignments#投递超时与重新投递)。
+
+插件自带两种接入，Starry 的顺序是先 `Utility AI Command`、后 `State Tree Member`：
+
+| 执行接入                                | 何时能服务                            | 怎样投递                                      |
+| --------------------------------------- | ------------------------------------- | --------------------------------------------- |
+| `Utility AI Command`（Utility AI 命令） | 成员的控制器上有 StellaUtilityAI 组件 | 发布一条只允许这名成员接取的命令              |
+| `State Tree Member`（StateTree 成员）   | 总能服务，适合排在顺序的最后          | 投递即对成员可见，由成员自己的 StateTree 读取 |
+
+同一职责可以同时投给不同决策后端的成员。
 
 ## StellaUtilityAI 成员
 
-StellaUtilityAI 成员通过命令接取安排。职责的投递方式选 `Utility AI Command`：
+StellaUtilityAI 成员通过命令接取安排：
 
-- **定向发布**：投递时发布一条命令，`AllowedActors` 只包含被安排成员的 Pawn（登记控制器时取它控制的 Pawn）。
-- **命令类**：`CommandClass` 默认是 `UStellaCoordinationAssignmentCommand`，带有安排身份 `Assignment`、职责 `Role` 与目标 `Target`。模式需要更多字段时选择派生类。
-- **期限**：有效期等接取要求沿用命令类的默认值，基类默认不限期；撤回由协调方撤销命令完成。
-- **事件转换**：命令的 Taken 记为采用；Finished 按结果记为成功或失败；Returned 记为中断，已请求停止时记为撤回。
+- **定向发布**：投递时发布一条命令，`AllowedActors` 只包含被安排成员的 Pawn。
+- **命令类**：默认发布 `UStellaCoordinationAssignmentCommand`，带安排身份 `Assignment`、职责 `Role` 与目标 `Target`。职责需要更多字段时，在职责的执行提示中添加 `Utility AI Command`，把“命令类”设为派生类。
+- **期限**：有效期等接取要求沿用命令类的默认值；撤回由协调方撤销命令完成。
+- **事件转换**：命令被领取（Taken）记为接受；完成（Finished）按结果记为成功或失败；归还（Returned）记为中断，已请求停止时记为撤回。安排结束或被请求停止时，命令被撤销，同一成员不会再次接取。
 
-AI 一侧要自己提供接取安排的 Behavior 与 Logic，插件不自带：
+AI 一侧要提供接取安排的 Behavior 与 Logic：
 
-| 位置                        | 做什么                                                                                                                                                                                                |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AIOCS                       | 加入 `UStellaUtilityAIObjectiveGenerator_Commands`，让命令成为机会                                                                                                                                    |
-| Behavior                    | `ObjectiveClass` 设为 `UStellaUtilityAIObjective_Commands`；在 `CanBeActivated` 中从机会里找 `UStellaCoordinationAssignmentCommand`，并用 `CanTake` 确认这名角色可以接；需要区分职责时看命令的 `Role` |
-| Logic 的 `Start`            | `Take(Component, ExecutionId)` 领取命令；领取失败时结束本次执行                                                                                                                                       |
-| Logic 执行期间              | 执行职责；需要时调用命令的 `ReportStarted`、`ReportProgress` 报告开始与进度；需要业务参数时，按命令的 `Assignment` 调用宿主的 `GetAssignment` 读取最新值                                              |
-| Logic 的 `IsExecutionValid` | 检查命令的 `IsAvailable()`；协调方撤销命令后返回否，执行被取消                                                                                                                                        |
-| Logic 的 `Cleanup`          | `EndUse(Component, ExecutionId, Result)` 结束使用                                                                                                                                                     |
+| 位置               | 做什么                                                                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Objective Setup    | 生成器列表包含 `Commands Generator`（`UStellaUtilityAIObjectiveGenerator_Commands`），让命令成为机会                                                               |
+| Behavior           | 目标类型为 `UStellaUtilityAIObjective_Commands`；从机会里找 `UStellaCoordinationAssignmentCommand`，用 `CanTake` 确认这名角色可以接；需要区分职责时看命令的 `Role` |
+| Logic 开始时       | `Take` 领取命令；领取失败时结束本次执行                                                                                                                            |
+| Logic 执行期间     | 执行职责；用命令的 `ReportStarted`、`ReportProgress` 报告开始与进度；需要业务参数时按命令的 `Assignment` 向宿主读取                                                |
+| Logic 的有效性检查 | 检查命令的 `IsAvailable()`；协调方撤销命令后返回否，执行被取消                                                                                                     |
+| Logic 结束时       | `EndUse` 结束使用，带上执行结果                                                                                                                                    |
 
-自动化测试中的白盒成员按这张表实现，验证了命令投递、到位同步、共享配额、死亡补位、成员离开与实例结束。命令的一般用法见 [StellaUtilityAI 命令](/read/stellautilityai-commands)。
+功夫圈的 `KungFu Engage` 与 `KungFu Wait` 行为就是按这张表实现的，见[扩展新模式](/read/stellacoordination-extending#功夫圈怎样实现)。命令的一般用法见 [StellaUtilityAI 命令](/read/stellautilityai-commands)。
 
-**参与期间才有的行为**：模式的 `MemberExtensions` 中加入 `Add Behavior Modifiers`，填写 `Modifiers`。成员加入实例时，这些 Modifier 以实例为来源加到成员控制器上的 `UStellaUtilityAIComponent`；成员离开或实例结束时按应用身份撤销。接取安排的 Behavior 适合放在这样的 Modifier 里，只在参与协调期间存在。没有使用 StellaUtilityAI 的成员不受影响。
+**参与期间才有的行为**：在模式的“成员附加”中加入 `Add Behavior Modifiers`（添加行为修饰器），填写“修饰器”。成员参与期间，这些 Modifier 以实例为来源加到成员控制器上的 StellaUtilityAI 组件；成员离开或实例结束时按应用身份撤下。接取安排的 Behavior 适合放在这样的 Modifier 里，怪物自身的行为配置不用改。
 
-<Note title="在 AI 装配完成后再入组">
+- **不依赖装配先后**：成员的 StellaUtilityAI 会话已开始时立即应用；还没开始时（例如 `AStarryAIController` 异步装配），等会话开始后再应用；会话重启后重新应用。
+- **没有使用 StellaUtilityAI 的成员不受影响**。
 
-`Add Behavior Modifiers` 在成员加入时查找控制器上的 `UStellaUtilityAIComponent`，找不到就跳过，之后也不会补加。Starry 的 AI 控制器异步装配 StellaUtilityAI，入组应放在 `OnAISetupComplete` 之后。这是按代码推断的结论，没有经过运行验证。
-
-</Note>
+**自动上报 Critical**：插件会订阅成员的 StellaUtilityAI 行为变化。成员的 Critical 行为开始时，向宿主报告“高优先行为”，成员暂时不作为候选；行为结算后报告“空闲”。其他行为不改变可用性，业务不需要额外代码。只有登记之后发生的行为变化会上报：登记前已经开始的 Critical 行为，要到它结算或下一次行为变化才反映出来。
 
 ## StateTree 成员
 
-StateTree 成员用自己的树读取并持有安排。职责的投递方式选 `Member Queries Assignment`：投递即对成员可见，不推送给任何决策系统；撤回时也不需要通知，成员侧节点会自己发现停止请求或结束。
+StateTree 成员用自己的树读取并持有安排。成员使用 `State Tree Member` 接入时，投递即对成员可见，不推送给任何决策系统；撤回时也不需要通知，成员侧节点会自己发现停止请求或结束。
 
-成员侧节点在节点列表的 `Coordination|Member` 分类中，`Actor` 上下文自动绑定，按它找到参与者（找不到时再找它的控制器或 Pawn）。成员树的 Schema 要提供 `Actor` 上下文，例如 StateTree Component 或 StateTree AI Component。各节点都有可选的 `Role`，填写后只认这个职责的安排。
+成员侧节点在节点列表的 `Coordination|Member` 分类中，`Actor` 上下文自动绑定，按它找到参与者。成员树的 Schema 要提供 `Actor` 上下文，例如 StateTree Component 或 StateTree AI Component。多数节点都有可选的“职责”，填写后只认这个职责的安排。
 
-| 节点                           | 类型   | 用法                                                                                                                             |
-| ------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `Coordination Has Assignment`  | 条件   | 成员当前有达到 `MinState`（默认已投递）且未被请求停止的安排，可取反。用作持有状态的进入条件，或待命状态的 On Tick 转换条件       |
-| `Coordination Hold Assignment` | 任务   | 持有安排，见下文                                                                                                                 |
-| `Coordination Report Progress` | 任务   | 进入状态时报告开始（勾选 `bReportStarted`）和／或进度标签 `Progress`，之后保持运行，不结束状态；没有可见安排或已被请求停止时失败 |
-| `Coordination Assignment`      | 评估器 | 每次更新输出是否有安排、安排身份、职责、目标、参数、状态、已报告的进度，以及是否被请求停止                                       |
-| `Coordination Hold Quota`      | 任务   | 以成员为持有者在状态内申请与归还一个配额池，见[配额](/read/stellacoordination-quotas#成员自己申请)                               |
+| 节点                                             | 类型   | 用法                                                                                                             |
+| ------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------- |
+| `Coordination Has Assignment`（协调：已有安排）  | 条件   | 成员当前有达到“最低阶段”（默认已投递）且没有被请求停止的安排，可取反。用作持有状态的进入条件或转换条件           |
+| `Coordination Hold Assignment`（协调：维持安排） | 任务   | 持有安排，见下文                                                                                                 |
+| `Coordination Report Progress`（协调：报告进度） | 任务   | 进入状态时报告开始（勾选“报告已开始”）和／或进度标签，之后保持运行、不结束状态；没有可见安排或已被请求停止时失败 |
+| `Coordination Lock Assignment`（协调：锁定安排） | 任务   | 进入状态时锁定已接受的安排，退出时解除；填写锁定原因与预计秒数（默认 1）。没有已接受的安排时进入失败             |
+| `Coordination Hold Quota`（协调：代持配额）      | 任务   | 以成员为持有者在状态内申请与归还配额，见[配额](/read/stellacoordination-quotas#成员自己申请)                     |
+| `Coordination Assignment`（协调安排）            | 评估器 | 每次更新输出是否有安排、安排身份、职责、目标、参数、阶段、已报告的进度、是否锁定，以及是否被请求停止             |
 
 **Coordination Hold Assignment**：
 
-- **进入状态**：采用已投递的安排；勾选 `bReportStarted` 时同时报告开始。没有可见安排时进入失败，所以通常先用 `Coordination Has Assignment` 判断。
-- **输出**：安排身份 `Assignment`、职责 `AssignedRole`、目标 `Target` 与业务参数 `Parameters`，供子状态绑定。参数每次更新读取最新值；同一项安排的目标不会变，目标改变会重新安排。
-- **运行中**：协调方请求停止或安排已经结束时，任务失败，使成员退出状态。
-- **退出状态**：状态成功时报告成功，失败时报告失败；被其他转换打断或树停止时报告中断。安排已被请求停止时，无论状态结果如何都报告中断，宿主记为撤回。
+- **进入状态**：接受已投递的安排；勾选“报告已开始”时同时报告开始。没有可见安排时进入失败，所以通常先用 `Coordination Has Assignment` 判断。
+- **输出**：安排身份、已安排职责、目标与参数，供子状态绑定。参数每次更新读取最新值；同一项安排的目标不会变，目标改变会重新安排。
+- **运行中**：协调方请求停止，或安排已经结束时，任务失败，使成员退出状态。
+- **退出状态**：状态成功时报告成功，失败时报告失败；被其他转换打断、树停止或协调方已请求停止时报告中断，后者由宿主记为撤回。
 
-`Coordination Hold Assignment`、`Coordination Report Progress` 与 `Coordination Hold Quota` 在所在状态被重新选中时都不会重复进入和退出：转换目标为本状态或其祖先时（例如子状态转回本状态），持有的安排与配额不变，也不重复报告。子状态之间的转换不会重新选中父状态。
+成员侧任务的报告同样进入宿主收件箱，在下一帧生效。所在状态被重新选中时，这些任务都不会重复进入和退出：持有的安排、锁定与配额不变，也不重复报告。
 
-**典型结构**：持有状态以 `Coordination Has Assignment` 为进入条件，挂 `Coordination Hold Assignment`，子状态执行职责并用 `Coordination Report Progress` 报告开始与进度；持有状态完成后转回上层重新选择。最小的可运行结构见[快速上手](/read/stellacoordination-quickstart#第五步让成员采用安排)。
+**典型结构**：持有状态以 `Coordination Has Assignment` 为进入条件，挂 `Coordination Hold Assignment`；子状态执行职责，用 `Coordination Report Progress` 报告开始与进度，在不可打断的阶段挂 `Coordination Lock Assignment`；持有状态完成后转回上层重新选择。
 
 <Note title="要在投递超时内进入持有状态">
 
-安排投递后，成员树要在职责的 `OfferTimeout` 内进入持有状态，否则安排记为未采用，这名成员还要冷却同样时长。待命状态用 On Tick 转换及时响应新安排。
+安排投递后，成员树要在职责的投递超时内进入持有状态，否则安排记为未采用，这名成员还要按再配对冷却等待。待命状态可以用 On Tick 转换及时响应新安排。
 
 </Note>
 
-**编译检查**：`Coordination Report Progress` 既没有勾选 `bReportStarted`、也没有设置进度标签时报错；`Coordination Hold Quota` 没有设置池或权重不为正时报错。
+**编译检查**：`Coordination Report Progress` 既没有勾选“报告已开始”、也没有设置进度标签时报错；`Coordination Lock Assignment` 没有锁定原因时报错；`Coordination Hold Quota` 没有设置池或成本小于 0.01 时报错。
 
-## 自定义投递方式与成员附加处理
+## 自定义执行接入与成员附加
 
-自带的投递方式不合适时，可以在蓝图或 C++ 中派生 `UStellaCoordinationRoleExecution`：
+自带的接入不合适时，可以在 C++ 中派生 `UStellaCoordinationExecution`，实现 `CanServe`、`Deliver`、`Retract` 与 `RequestStop`；成员附加派生 `UStellaCoordinationMemberExtension`，在蓝图或 C++ 中实现成对的 `OnMemberJoined` 与 `OnMemberLeft`。两者的约定见[扩展新模式](/read/stellacoordination-extending#扩展点一览)。
 
-- **`Deliver`**：把安排交给成员。返回假视为未采用；可以通过 `OutToken` 返回收回时需要的对象。宿主只以弱引用保存它，投递方式要自己保证它存活。投递过程中可以同步报告进展。
-- **`Revoke`**：收回投递。三种情况都会调用：撤回尚未采用的安排、请求停止执行中的安排、安排结束后清理投递对象。`Token` 可能已经失效。
-- **执行侧报告**：之后由执行侧按安排身份调用宿主的报告接口，见[安排的生命周期](/read/stellacoordination-assignments#执行侧怎样报告)。
-
-成员附加处理派生 `UStellaCoordinationMemberExtension`，实现成对的 `OnMemberJoined` 与 `OnMemberLeft`：
-
-- **按成员保存**：两个回调都带一份 `FInstancedStruct` 的 `State`，由宿主按成员保存，用来记下离开时需要撤销的内容，例如添加的 Modifier 句柄。
-- **离开回调**：成员离开、失效或实例结束时调用，`Participant` 可能已经销毁；世界关闭时不调用。
-
-投递方式与成员附加处理都是共享的内联对象，不要在对象自己身上保存某一次安排或某一名成员的状态。蓝图派生的版本只经过 C++ 实现的测试，没有用蓝图资产运行验证。
-
-代码位置：插件 `Source/StellaCoordination` 中的 `StellaCoordinationSubsystem`（登记与入组）、`StellaCoordinationExecution`（投递方式、`Member Queries Assignment` 与成员附加处理）、`StateTree/StellaCoordinationSTMemberNode` 及各成员侧节点；`Source/StellaCoordinationUtilityAI` 中的 `StellaCoordinationRoleExecution_Command`、`StellaCoordinationAssignmentCommand` 与 `StellaCoordinationMemberExtension_Modifier`。
+代码位置：参与者组件与键来源在插件的 `Source/StellaCoordinationComponents`；登记、入组与报告接口在 `Source/StellaCoordination/Public/StellaCoordinationSubsystem.h`，参与者描述与视图在 `StellaCoordinationParticipant.h`；成员侧节点与 `State Tree Member` 在 `Source/StellaCoordinationStateTree`；`Utility AI Command`、`UStellaCoordinationAssignmentCommand` 与 `Add Behavior Modifiers` 在 `Source/StellaCoordinationUtilityAI`；Starry 的 `Current Target` 在 `Source/StarryGame/Framework/AI/Coordination`。

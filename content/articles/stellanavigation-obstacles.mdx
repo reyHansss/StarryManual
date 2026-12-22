@@ -1,6 +1,6 @@
 ---
 title: StellaNavigation · 动态障碍与避让
-description: 用导航障碍组件让运动中的物体实时切开或标记导航网格：轮廓从哪里来、裁剪与区域标记、精度与启停；以及路径跟随组件的局部避让入口。
+description: 用导航障碍组件让运动中的物体实时切开或标记导航网格：轮廓从哪里来、裁剪与区域标记、精度与启停；以及角色之间的局部避让怎样配置、怎样查看。
 section: [运行时变化]
 order: 106
 terms:
@@ -8,11 +8,11 @@ terms:
     aliases: [UStellaNavigationObstacleComponent, Stella Navigation Obstacle]
     brief: 挂在障碍物上的组件。按碰撞或点集生成水平轮廓，实时切掉或标记它覆盖的导航面；障碍移走、禁用或注销后，原来的导航自动恢复。
   - term: 局部避让
-    aliases: [Local Avoidance, Steering]
-    brief: 路径跟随组件在选择每帧速度时，避开附近的其他角色和导航边界；它只调整速度，不改变路径。
+    aliases: [Local Avoidance, RVO, UStellaNavigationRVOComponent]
+    brief: 角色每帧选速度时，避开附近的其他角色和移动障碍；它只调整速度，不改变路径和朝向。
 ---
 
-场景里会动的物体，例如来回推移的挡墙、开动的车辆，可以用导航障碍实时切开它覆盖的导航面，AI 的路径会绕开它；障碍移走后导航自动恢复，不需要重新烘焙。角色之间的互相避让则由路径跟随组件的局部避让处理。
+场景里会动的物体，例如来回推移的挡墙、开动的车辆，可以用导航障碍实时切开它覆盖的导航面，AI 的路径会绕开它；障碍移走后导航自动恢复，不需要重新烘焙。角色之间互相让路则由局部避让处理。
 
 ## 动态障碍
 
@@ -56,19 +56,66 @@ terms:
 
 ## 局部避让
 
-路径跟随组件在选择每帧速度时，会避开附近的其他角色和导航边界。配置在 Stella 路径跟随组件的 **Stella Navigation** 分类：
+多个角色迎面走来或挤在一起时，局部避让每帧替它们各选一个不会相撞的速度，让它们提前绕开或减速。它只改速度，不改路径，也不控制转身。
 
-| 设置                           | 默认值  | 含义                                                 |
-| ------------------------------ | ------- | ---------------------------------------------------- |
-| `Enable Local Avoidance`       | 开启    | 是否启用局部避让                                     |
-| `Neighbor Distance`            | 2400 cm | 水平方向收集邻居的范围（半宽）                       |
-| `Maximum Avoidance Characters` | 15      | 参与计算的最近邻居数量上限                           |
-| `Steering Properties`          | —       | 沿墙、速度迟滞、各类惩罚、分担权重与优先级等求解参数 |
+想先看效果，打开样例地图 `/Game/Samples/Navigation/L_RectRVO` 并点击 Play：左侧两队长身怪相向巡逻，中间有一个来回移动的箱子；右侧一群怪从密集处散开。
 
-<Note title="避让仍在调整">
+**角色**：使用 **Stella NavMover**（`UStellaNavigationNavMoverComponent`）移动的角色默认参与，不需要额外接线。设置在组件的 **Avoidance** 分类：
 
-局部避让的求解方式与参数后续可能调整，这里只列出配置入口。目前加速度模式下的避让绕行与终点收敛还没有完成验收。
+| 设置                   | 默认值   | 含义                                                                                       |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `参与避障`             | 开启     | 关闭后自己不避让，别的角色也不会绕开它；运行中可以修改                                     |
+| `形状`                 | 圆       | 半径填 0 时取胶囊半径；身体长的怪选长方形，填半长和半宽（默认各 100 cm），方向跟随身体朝向 |
+| `形状` 中的 `中心偏移` | (0, 0)   | 身体中心不在脚下时，沿身体前方 X、右方 Y 平移轮廓                                          |
+| `优先级`               | 0        | 忽略优先级比自己低的角色；遇到更高的，全由自己让                                           |
+| `最小移动速度`         | 100 cm/s | 避让时不会减到比它更慢；0 表示不限                                                         |
+| `超车倾向`             | 50       | 前面有慢的会减速跟着；越大越愿意绕过去，120 就会超车                                       |
+
+尺寸按世界厘米填写，不乘缩放。优先级相同的两个角色按引擎自带的 `Avoidance Weight` 分担，默认各让一半，设为 1 表示自己不让。只想躲开一部分角色时，用引擎自带的 `Avoidance Group`、`Groups to Avoid` 和 `Groups to Ignore` 分组。
+
+**只需要被绕开的物体**：给它添加 **Stella 导航 RVO 障碍**（`UStellaNavigationRVOComponent`），角色就会躲开它，它自己不避让。形状默认是长方形，半长、半宽和半高都是 100 cm，按实际大小填写，不读取碰撞盒；半高只用来区分楼层。速度默认取 Actor 的 `GetVelocity`；直接改位置的物体，每帧调用 `提交速度` 传入世界速度。使用引擎 CharacterMovement 的角色不会自动参与，想让别的角色躲开它，也添加这个组件。
+
+这个组件不切割导航网格，路径不会因此改变。物体会长时间占住通道时，用上面的导航障碍。
+
+**全局设置**在**项目设置 → 插件 → Stella Navigation → RVO**：
+
+| 设置           | 默认值 | 含义                                   |
+| -------------- | ------ | -------------------------------------- |
+| `碰撞时间上限` | 3 秒   | 只躲这段时间内可能撞上的               |
+| `最大障碍数`   | 5      | 每个角色最多同时躲几个，先躲最快撞上的 |
+| `身后忽略角度` | 120°   | 身后这个范围里的不躲                   |
+
+几点规则：
+
+- **站着的角色不会让路**：没有移动请求时只作为障碍，由别人绕开。
+- **关闭碰撞就不参与**：角色的胶囊或障碍 Actor 关闭碰撞后，别人不再躲它。
+- **只看到下一个拐点**：比路上下一个拐点还远的角色先不躲。
+- **不会走出导航网格**：选好的速度会走出网格，或者每个方向都会撞时，角色先停下，下一帧重新选。
+
+### 看它为什么这么走
+
+在 PIE 或 Development 游戏中按 **F1** 打开调试输入，从顶部菜单打开 **AI → Avoidance**，点一行或在场景里选中一个角色，脚下就画出它这一刻的决定：
+
+<Screenshot
+  src="/images/stellanavigation/stellanavigation-avoidance-panel.webp"
+  title="选中 East_08：照直走会撞上 2 号 West_04，它选了往右偏 24°、速度不变"
+/>
+
+| 图形             | 含义                                                                          |
+| ---------------- | ----------------------------------------------------------------------------- |
+| 白框             | 选中的角色                                                                    |
+| 橙色虚线框和编号 | 它正在留意的障碍，编号和面板列表一致；实心橙色的挡路                          |
+| 黄色夹角         | 箭头落在夹角里就会撞                                                          |
+| 橙色实线         | 黄色夹角对应的障碍，按双方大小胀大、再按速度挪 1 秒后的轮廓；黄线从两边贴住它 |
+| 红箭头、绿箭头   | 想走的速度、实际选中的速度                                                    |
+| 蓝色虚线         | 通向下一个拐点的路                                                            |
+
+面板右侧用一句话说明它会撞上谁、怎么躲。`画出全部` 同时显示所有角色的框和当前速度；`定格` 把画面留在这一刻，游戏照常运行。
+
+<Note title="加速度模式">
+
+加速度模式下的避让绕行与终点收敛还没有完成验收。
 
 </Note>
 
-代码位置（插件 `Plugins/AI/StellaNavigation/Source/StellaNavigation/Public`）：`Obstacles/StellaNavigationObstacleComponent.h`（导航障碍）、`Obstacles/StellaNavigationPointCloudSilhouetteGenerator.h`（轮廓生成）、`Sections/StellaNavigationSurfaceComponent.h`（`Rebuild With Obstacles`）、`Movement/StellaNavigationPathFollowingComponent.h` 与 `Movement/StellaNavigationAvoidance.h`（局部避让）。
+代码位置（插件 `Plugins/AI/StellaNavigation/Source/StellaNavigation/Public`）：`Obstacles/StellaNavigationObstacleComponent.h`（导航障碍）、`Obstacles/StellaNavigationPointCloudSilhouetteGenerator.h`（轮廓生成）、`Sections/StellaNavigationSurfaceComponent.h`（`Rebuild With Obstacles`）、`Movement/StellaNavigationNavMoverComponent.h`（角色的避让设置）、`Movement/StellaNavigationRVOComponent.h`（只作为障碍的物体）、`Movement/StellaNavigationAvoidanceManager.h`（每帧选速度）、`StellaNavigationSettings.h`（全局设置）。
